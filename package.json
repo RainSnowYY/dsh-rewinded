@@ -1,0 +1,41 @@
+{
+  "name": "dsh-rewinded",
+  "version": "0.8.0",
+  "description": "回看：让模型能回到任意一秒、放大任意一块地看视频，而不是只拿到一堆互不相干的截图。",
+  "type": "module",
+  "main": "index.js",
+  "icon": "assets/icon.png",
+  "license": "MIT",
+  "author": "RainSnowYY",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "video",
+    "tool"
+  ],
+  "files": [
+    "index.js",
+    "lib",
+    "cordis.patch.yml",
+    "LICENSE",
+    "README.md",
+    "assets/icon.png"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "compatibility": {
+      "dshReleases": {
+        "0.2.2-rc.1": "compatible"
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-timeout=150000 --test-concurrency=2 test/cell-peaks.test.mjs test/chapters.test.mjs test/decode-ffmpeg.test.mjs test/forget-path.test.mjs test/forget-watch.test.mjs test/http-moved-source.test.mjs test/http-token.test.mjs test/index-json.test.mjs test/moved-file.test.mjs test/ocr.test.mjs test/security-batch.test.mjs test/storyboard.test.mjs test/subtitle-search-z2.test.mjs test/subtitles.test.mjs test/transcript.test.mjs test/z1-security.test.mjs"
+  }
+}
