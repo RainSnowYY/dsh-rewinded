@@ -7,6 +7,14 @@
   "icon": "assets/icon.png",
   "license": "MIT",
   "author": "RainSnowYY",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RainSnowYY/dsh-rewinded.git"
+  },
+  "homepage": "https://github.com/RainSnowYY/dsh-rewinded#readme",
+  "bugs": {
+    "url": "https://github.com/RainSnowYY/dsh-rewinded/issues"
+  },
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -19,6 +27,8 @@
     "cordis.patch.yml",
     "LICENSE",
     "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
     "assets/icon.png"
   ],
   "exports": {
