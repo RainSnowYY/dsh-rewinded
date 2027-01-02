@@ -1,335 +1,121 @@
-# 回看 · dsh-rewinded（v0.8.0）
+# dsh-rewinded
 
-> **0.7.0（2026-11-17，分镜版；Claude 写，小D 在 Windows / DSH 实机验收）**：新增第七个工具 **`rewind_watch`**（分镜）——第一次看一条视频，先给一张按“镜头 + 哪里在动”挑出来的分镜图，再一层层往细里看（整体 → 一段 → 一块）。只靠 ffmpeg，不开浏览器，不需要先 `rewind_open`。纯增量：原来的六个工具一行没动。详见下面“分镜”一节。**实机验收**：本机 Windows / Node 24 / ffmpeg 6.0 上 19/19 测试通过；69 秒真实录屏（2432×1384 / 240fps）分出 7 个镜头、12 格，中文标签与秒数正常，全程没开 Edge；缺 tesseract 时 `ocr` 明报 `OCR_MISSING`。记录在 `DeepSeek 记录中心\REW回看\分镜验收-2026-11-17\验收报告.md`。
+English | [简体中文](README.zh-CN.md)
 
-> **0.6.1（2026-11-16，安全修复版；合并自 GPT 的评审副本，小D 核验）**：① **`rewind_forget` 不再能被路径穿越**——handle 只接受 6~64 位十六进制指纹前缀，存储层 `handleDir()` 再校验一次，最终目录必须严格落在插件数据目录下；旧版对 `handle:"../../victim"` 会真的删到插件目录外面（已实测复现）。② **视频挪走后 Range 服务不再崩进程**——`serveVideo()` 等文件流真正打开再发 206，文件已移动返回 404，流中途出错销毁响应；解码器在源路径变化时销毁旧页面和旧 Range 服务，下次 probe 按新路径重载。③ 新增 `forget-path.test.mjs`、`http-moved-source.test.mjs` 两个回归测试。功能与 0.6.0 一致。
+A DeepSeek Harness (DSH) plugin that lets a vision-capable model inspect a local video by jumping to any second and cropping any region, instead of receiving a pile of unrelated screenshots. It is for DSH users who need an agent to review screen recordings, demos, or other local video files.
 
-> **0.6.0（2026-11-15，功能补齐版；源码已改，暂未打包/发布）**：`rewind_probe` 从 6 种 mode 扩到 9 种：① **多字幕轨可选**——多轨文件返回会写“只读了第 N 条轨（共 M 条）”，用 `track:序号` 换轨；越界报 `BAD_TRACK`，图形轨明说不是文本。② **`mode:"text"`**——同一个 `q` 同时查字幕轨和 whisper 转写，命中标 `[字幕]` / `[转写]`；转写没跑就明说声音内容还搜不到。③ **`mode:"ocr"`**——可选 tesseract 后端读硬字幕/录屏 UI，没装报 `OCR_MISSING`，不静默降级。④ **`mode:"index"`**——导出 `index.json`（`dsh-rewind.index` v1），给别的工具读的快照。0.5.0 的字幕搜索、0.4.0 的 scan、0.3.x 的候选/转写全部保留。
+The npm package name is `dsh-rewinded`. Packages named `dsh-rewind` or `dsh-rewind-plugin` are unrelated conversation-rewind tools.
 
-> **0.5.0（2026-11-15，video grep 第二步：字幕）**：`rewind_probe` 加 **`mode:"subtitle"`**——**按台词找秒**，零模型、零 OCR。有内嵌字幕轨、或视频旁边有同名 `.srt/.vtt/.ass/.ssa`，就解析成带时间戳的 cues，`q` 直接返回“哪几秒说了什么”；不给 `q` 先列字幕概况。空格＝同一句里都要有，`|` ＝任一说法（和 `listen find` 一致）。**实测**：内嵌 mov_text 轨与同名 srt/ass 都能找到 5 秒的「导出失败 E-4031」、20 秒的「待付款 李娜」；换字幕文件会自动重取，不吃旧缓存；中文 SRT 常见的 GBK/UTF-16 编码也能读，不乱码。字幕是独立轨，**不是画面上的字（硬字幕不算）**，所以不替代 scan → crop。
+<!-- screenshot: rewind_watch storyboard contact sheet, or a crop of a UI region the model just read -->
 
-> **0.4.0（2026-11-15，video grep 第一步）**：`rewind_probe` 加 **`mode:"scan"`**——不是全片 1fps，而是只扫你指定的那一小段：默认 **3fps / 640×360 / 16×12 格**，只回答“这一窗里哪一块变了”，每条候选带秒数 + `region`，读字再 crop。换镜头单独标 `scene`、不附区域；有帧数预算（窗口×fps 超过 480 帧直接报错，不偷偷降采样）。**实测**：1080p 里 22px 小字在第 5 秒变化 → 5.3 秒报到右下角 `{x:0.844,y:0.792,w:0.125,h:0.167}`；靶子 8 秒 toast → 7–9 秒扫到上右 `x=0.594`；开头 3 秒没变化就不硬凑。整片扫描的盲区文案同步改成“用小段细扫”。
+## Features
 
-> **0.3.1（2026-11-15，按 0.3.0 独立评审修）**：① **旧缓存不会再冒充新结果**——`meta.json` 现在记 `version`；升级后打开老片子，如果索引是旧版算的，**自动按当前版本重扫**，并在开头说清"这份索引是 0.2.x 算的，按 0.3.1 重扫一遍"（以前会直出旧格式，看着像没升级）。② **区域锚点修正**——"局部变化"以前按"值最大的格"框区域，但事件报的是"z 最大的格"，两格不重合时会框到空地；现在按事件报的那一格框。③ 换镜头不再附区域（整幅变，框"画面中央"会误导），文案写"整片"；④ 内容分型不再在稀疏事件上说"画面变化很小"；⑤ `ffmpeg.test.mjs` 不给视频参数时改成**报错退出**（退出码 2），不再静默跳过让人以为跑过了。
+- **Storyboard first look** (`rewind_watch`): one contact sheet of shots and sudden changes, then zoom a time window or a region. Needs ffmpeg only; no prior `rewind_open`.
+- **Index a video** (`rewind_open`): 1 fps scan, change candidates with crop-ready regions, a content-type label, and a digest mosaic. `quick: true` skips typing and fine scan.
+- **Inspect frames** (`rewind_probe`): `frame`, `crop`, `mosaic`, `diff`, `scan`, `subtitle`, `text`, optional `ocr`, and `index` JSON export.
+- **Shot list** (`rewind_chapters`): hard-cut boundaries from a 10 fps pass, with a contact sheet. Runs only when called.
+- **Speech** (`rewind_listen`): timestamped transcription of a clip (up to 120 s) or the whole file, plus keyword search. Needs ffmpeg and faster-whisper.
+- **Notes and cleanup** (`rewind_note`, `rewind_forget`): timestamped observations that survive restarts; forget deletes this video’s caches and notes, not the source file.
 
-> **0.3.0（2026-11-15，往"通用"走的一版）**：① **整屏一直在动的片子也能报候选**——老一路只看"整幅变化"，游戏/直播/赛车这种每一格都在动的片子会一路静音（实测火影 69 秒：0 个候选）。现在补了两路"在哪里变"：**局部变化**（这一格比自己平时跳得凶）＋**一块突显**（这一格比同一刻的其他格突出）。每条候选都带 `region`（0~1 的 x/y/w/h），直接抄给 `crop`，不用再猜坐标。② **转写能按词找句子**——`rewind_listen({action:"find", q:"开始|开局"})`：空格＝同一句里都要有，`|`＝任一说法，返回命中句＋秒数＋总命中数，不用再翻几十行列表。③ `open` 的候选行会写明"局部 / 突显 / 整片"，区域大到占大半屏会直说，不再假装精确。
+This is discrete sampling, not continuous playback. Moments that were not sampled are invisible to the model. Mosaic tiles are for locating a region; reading on-screen text requires `crop` (or optional OCR).
 
-> **0.2.2（2026-11-14 22:1x，验收后两条待修）**：① **moved-file**——视频挪过目录后，旧 handle 认的仍是老路径，`rewind_listen` 报「源文件不在了」；现在 `rewind_open` 按内容认回旧 handle 时，如果新路径存在且指纹一致，就把 `meta.source` 更新成新路径（不用再 `force` 重扫）。② **边界文案跟着模型走**——换 `small` 后不再写死「whisper base 模型」。新增 `test/moved-file.test.mjs`（8 项，含可选的 listen 真链路）。
+## Requirements
 
-> **0.2.1（2026-11-14 20:2x，验收修复）**：① **转写中文乱码**——Windows 中文系统的 Python 默认按 GBK 写管道，插件按 UTF-8 读，整段变 `�`；现在 spawn 时强制 `PYTHONIOENCODING=utf-8`＋`PYTHONUTF8=1`，转写脚本自己再 `reconfigure` 一层。② **有音轨但整片没人声时**（音乐/引擎声/静音），转完 0 句以前不算"完成"，每次调用都会重转一遍；现在 0 句也算完成，直接回全文。③ `listen-full` 测试以前拿整段文案匹配关键词，表头里的"回看"永远能命中（假阳性）；现在只看转写正文。
+- DeepSeek Harness with a model that can read images (`read_image`).
+- For the default decoder: Playwright plus Microsoft Edge or Chromium. Indexing, mosaics, and chapters use a hidden local browser page unless `REWIND_DECODER=ffmpeg` and both ffmpeg and ffprobe are present.
+- **ffmpeg** (and **ffprobe**) on `PATH`, via `REWIND_FFMPEG`, or in `~/ffmpeg/bin` on Windows. Required for `rewind_watch`, speech, embedded subtitles, and frame-accurate `frame`/`crop` when ffmpeg is available.
+- Optional: Python with `faster-whisper` (`pip install faster-whisper`, or `REWIND_PYTHON`) for transcription.
+- Optional: [Tesseract](https://github.com/tesseract-ocr/tesseract) (or `REWIND_TESSERACT`) for `ocr`.
 
-> **0.2.0（2026-11-14，耳朵升级：全片转写）**：`rewind_listen` 从「只能听一段」升级成「能听全片」——不给 from/to 就后台分段把整片转完（像章节表那样跑几分钟），带**断点续听**（取消/重启不丢）＋**结果落盘**（之后听某一段直接命中缓存、秒回）＋**与章节表融合**（每句标出落在第几个镜头）。单段听（给 from/to）照旧，而且现在会先查缓存。
+`rewind_open` accepts `.mp4`, `.m4v`, `.webm`, `.mov`, and `.ogv`, and rejects `.mkv`, `.avi`, `.wmv`, `.flv`, and `.ts`. Files with rotation metadata are rejected by `rewind_open` because crop coordinates would not match the displayed frame. `rewind_watch` can open more containers through ffmpeg; zoom still refuses rotated files.
 
-> **0.1.10（2026-11-14，给模型"耳朵"）**：新增 `rewind_listen`——把视频里某一段说的话转成带时间戳的文字（`[{t, text}]`）。链路：ffmpeg 抽音轨（16k 单声道 WAV，走 stdout）→ 一个 Python 小脚本用 faster-whisper（本地 base 模型）转写。要本机有 ffmpeg ＋ 能跑 faster-whisper 的 Python；没有会报 `WHISPER_MISSING` 并告诉你装法。视频没音轨报 `NO_AUDIO`。画面功能不受影响。
+## Install
 
-> **0.1.9（2026-11-14 16:xx，第二轮外部工程评审后）**：① 抽帧改成**异步子进程**——以前用 `spawnSync`，最坏能把 DSH 主线程卡住 60 秒；现在 `frame`/`crop` 期间事件循环照跑。② **ffprobe 单独探测**：只有 ffmpeg、没有 ffprobe 的机器上不再"以为能用"却抽不出帧；没宽高又没 ffprobe 时直接走浏览器。③ ffmpeg 一旦失败（解码失败／超时／没 ffprobe）**当场回退浏览器**，卡片上会写一句"这次没用上 ffmpeg"，不会一次抽帧把整个工具调用打死。
->
-> **0.1.8（2026-11-14 14:3x，ffmpeg 后端）**：`probe` 的 `frame`/`crop` 优先走 ffmpeg——精确到帧、且不再需要开浏览器；本机没 ffmpeg 就自动回退浏览器。探测顺序 `REWIND_FFMPEG` → PATH 的 `ffmpeg` → `~/ffmpeg/bin`。其余（铺开/拼图/章节表）仍走浏览器。
+Restart DSH after installing or upgrading.
 
-> **0.1.7（2026-11-14 13:xx，外部评审后）**：`mergeClose` 合并事件时 `to` 只许往后扩、不许收缩（以前精扫区间会被后面未精扫的事件压小）；`VERSION` 与 package.json 对齐；短 handle 支持任意 6~63 位前缀。\n>\n> **0.1.6 加了「快看」**：`rewind_open({source, quick:true})` 只做 1fps 粗扫 + 摘要图，跳过内容分型和精扫。实测 60 秒片 **3.0 秒** 就绪（完整版 7.1 秒）；10 分钟的片子大约从 20 秒降到 8~10 秒。要完整版就不带 `quick` 再 open 一次，会重扫。真用出来的：小D 说"随手丢一条视频，我会先算时间账"。
+### npm (recommended)
 
-> 包名是 **`dsh-rewinded`**。npm 上那个 `dsh-rewind` 是别人做的「回滚对话」插件，和我们不是同一个东西，别装错。
-
-> 让模型能**回到任意一秒、放大任意一块**地看视频，而不是只拿到一堆互不相干的截图。
-
-不是播放器，也不做剪辑。它给模型五件事：**铺开**（哪里有变化）、**凑近**（那一秒那一块到底写了什么）、**通读**（全片镜头清单）、**听**（那一段说了什么）、**记住**（我在这条视频里看懂了什么）。
-
-> **一句实话（v0.1.3 加）**：回看**不是连续观看**。它是按指定时间抽离散画面、对局部时间段加密、对画面区域裁剪，再由模型多轮拼起来看。
-> 没抽到的时刻，模型看不到；抽到的时刻也可能被压得看不清。判断"发生了什么"要模型自己看画面，插件只负责把画面递到它眼前。
-
----
-
-## 它做什么
-
-| 工具 | 干什么 |
-|-|-|
-| `rewind_open` | 把视频铺开：1fps 粗扫全片 → **变化候选**（像素变化，不是"事件"）＋ **内容分型**（静态 / 一直在动 / 切镜头密）＋ 一张整片摘要拼图。候选分三路：整体变化、局部变化、一块突显；后两路在"整屏一直在动"的片子里也能用，每条候选都带 `region`（能直接 crop 的 0~1 矩形）。**`quick:true` 是快看**：跳过内容分型和精扫，只给候选和摘要图。 |
-| `rewind_probe` | 九种取法：`frame` 整帧、`crop` 裁一块（读字只能靠它）、`mosaic` 拼图（找哪格有事；不传区间＝整片）、`diff` 前后对比（判断"在不在动"用它）、**`scan` 细扫**（只扫一小段、报哪一块变了，不返回图）、**`subtitle` 按台词找秒**（内嵌字幕轨或同名 srt/vtt/ass/ssa；`q` 返回命中的时间段和原文，`track` 选第 N 条轨）、**`text` 字幕+转写一起搜**、**`ocr` 可选读画面文字**、**`index` 导出索引 JSON v1**。 |
-| `rewind_chapters` | **章节表（v0.1.4 加，不默认跑）**：全片 10fps 扫一遍，列出所有镜头边界。8.5 分钟的片子约 3~5 分钟，后台跑、能看进度、能停、断了能续。 |
-| `rewind_listen` | **耳朵（v0.1.10 加，v0.2.0 能听全片）**：听一段（给 from/to，≤120 秒）或听全片（不给 from/to，后台分段转完）。本地 whisper base 模型，中文够用但不完美；全片结果落盘、能断点续听、能和章节表对上；要本机有 ffmpeg ＋ faster-whisper。**v0.3.0 起能按词找句子**：`action:"find", q:"关键词"`（空格＝同一句都要有，`|`＝任一说法），不用再翻列表。 |
-| `rewind_watch` | **分镜（实验）**：第一次看一条视频先用它。给路径 → 一张分镜图 + “第几格 = 第几秒 = 为什么抽它”对照表；给 `from/to` → 只对这一段重新细扫；给 `at`（+`region`、`ocr`）→ 放大某一秒的某一块。**只要 ffmpeg**，不需要先 open，mkv/avi 也能看。 |
-| `rewind_note` | 把"哪一秒看到了什么"记在时间轴上，下次同一个视频还能接上。`conf<0.5` 会自动标"待验证"。 |
-| `rewind_forget` | 删掉这个视频的截图和观察记录。源视频不动。 |
-
----
-
-## 分镜：先看整体，再往细里看（`rewind_watch`，实验）
-
-**为什么加它。** `rewind_open` 的入口是“哪里的像素变了”，擅长**找一件已知的事**，但回答不了“这条视频讲了什么”：谈话类、慢节奏的片子几乎没有候选；模型要自己编排好几种取法才拼得出整体印象；均匀抽样又会把静止的片头片尾抽三遍，却漏掉一闪而过的弹窗。分镜换了个顺序——**覆盖优先**。
-
-**三层，由粗到细：**
-
-| 层 | 怎么调 | 得到什么 |
-|-|-|-|
-| ① 整体 | `rewind_watch({source})` | 一张分镜图（默认 12 格上下）+ 对照表。每格左上角有 `#序号 秒数` |
-| ② 一段 | `rewind_watch({source, from, to, budget})` | 只对这一段（≥1 秒）重新扫、重新挑；窗口越短抽得越细 |
-| ③ 一块 | `rewind_watch({source, at, region:{x,y,w,h}, ocr:true})` | 放大某一秒的某一块（0~1 的比例）；`ocr` 可选，要本机装了 tesseract |
-
-**怎么挑格子（`lib/storyboard.mjs`）：**
-
-1. ffmpeg 把画面缩成 64×36 的 RGB 小图流出来，Node 里算相邻两张的差：**整幅平均**（换镜头时很大）和**变得最凶的那一格**（16×12 格，小块闪一下时才看得见）。用 RGB 不只看亮度——亮度一样、颜色不同的切换也算数。
-2. **镜头**：整幅平均变化够大 = 硬切。每个镜头开头取一张（镜头比名额多就均匀挑，首尾必在）。
-3. **突发事件**：不是切点、但比“这个镜头平时的跳动”突出得多（鲁棒 z，基线按镜头各算各的），两个通道并用——整幅平均抓弹窗/提示条，单格最大抓小块闪动。取“变完之后”的样子。
-4. **结尾**：镜头里有过变化、又够长（≥3 秒）→ 结尾再取一张。否则只看开头那张，模型会以为进度条“停在了 0%”。
-5. **补充**：还有名额时，给“平时活动量大、已有图少”的镜头补；**静止镜头不补，找不到值得再抽的就少抽，不拿重复帧凑数**。
-6. 整片的变化序列按 **内容指纹 + 采样率** 缓存在 `~/.dsh/dsh-rewind/watch/`，之后换 `budget`、再问别的都不用重新解码。图和缓存 7 天自动清。
-
-**诚实（写在返回里，不是设置项）：**
-
-- 它是**离散抽样，不是连续观看**；没抽到的时刻看不到。
-- 分镜图里的小字不可靠，要读字走第 ③ 层。
-- 变化按 5fps（整片 ≤10 分钟；≤1 分钟的窗口 10fps）扫：占画面不到 1%、不到 0.2 秒、**或和底色对比很弱**（白框叠在浅色底上）的变化可能漏。
-- 带旋转的视频：分镜图正常（方向和比例是对的），放大（③）直接拒绝，原因同 `crop`——坐标会和肉眼位置差一截。
-- 没扫出变化（ffmpeg 报错等）时退化成均匀抽样，并在返回里明说，“为什么抽它”那一列这时不可信。
-- 需要 ffmpeg + ffprobe；没有就回 `FFMPEG_MISSING`，不会静默失败。分镜图贴时间标签要字体（Windows 用 arial/segoeui/msyh，Linux/macOS 有常见字体），找不到就不贴标签，对照表里照样有“第几格 = 第几秒”。可用 `REWIND_FONT` 指定字体文件。
-
-**还没验证的：** 只在 Linux / Node 22、合成视频上测过（`test/storyboard.test.mjs`，19 项）；没有真实素材，没在 Windows / DSH 里跑过；音频与转写这条线没碰。阈值（`STORYBOARD_DEFAULTS`）是按合成视频标定的，**真实素材上很可能要调**——调之前先用真视频 + 自己知道答案的问题测一遍，别凭感觉改。
-
-
-## 字幕搜索：按台词找秒（v0.5.0）
-
-长片子最费时间的往往不是“看”，是“找到那句话在哪一秒”。片子要是带字幕，这一步可以不花模型、不花 OCR：`rewind_probe` 的 `mode:"subtitle"` 把字幕解析成带时间戳的句子，`q` 一查就返回“哪几秒说了什么”。
-
-字幕从两处来，优先同名文件：视频旁边放一个同名的 `.srt / .vtt / .ass / .ssa`（`movie.mp4` 配 `movie.srt`，主文件名要一致，改名或放别的目录不认）；没有同名文件，就取视频内嵌的第一条文本字幕轨。srt/vtt 直接读、不用 ffmpeg，ass/ssa 和内嵌轨由 ffmpeg 转成 srt。
-
-```
-rewind_probe({handle, mode:"subtitle"})                       // 不给 q：先看有没有字幕、多少条
-rewind_probe({handle, mode:"subtitle", q:"E-4031"})           // → 5.0–7.0s「导出失败 … E-4031」
-rewind_probe({handle, mode:"subtitle", q:"待付款 李娜"})        // 空格＝同一句里这几个词都要有
-rewind_probe({handle, mode:"subtitle", q:"导出失败|权限不足"})   // | ＝几种说法任选其一
-rewind_probe({handle, mode:"subtitle", q:"李娜", from:0, to:30}) // 只看 0–30 秒这一段
+```bash
+dsh plugin --profile web add dsh-rewinded
 ```
 
-匹配只做字面包含、大小写不敏感，不懂近义、语义，也不纠错别字。命中返回秒、原文和总条数，`limit` 控制返回几条（默认 12、上限 50，总条数不截）。`from/to` 只看与这段时间有重叠的字幕。找不到就明说“字幕里没找到”，片子压根没字幕也会直说，不硬凑。中文字幕常见的 UTF-8、UTF-16、GBK 编码都能读、不乱码（Big5 代码支持，未拿真片验证）。字幕文件或版本换了会自动重取，不拿旧字幕冒充新视频。
+In the DSH UI you can also open **Plugins → Add plugin**, enter `dsh-rewinded`, install, and enable it.
 
-它搜的是字幕轨，不是画面上的字：硬字幕、录屏里的按钮和弹窗文字、PGS/DVD 这类图形字幕都不在字幕轨里，这些仍要 `scan` 细扫 + `crop` 读字（装了 tesseract 也可以试 `mode:"ocr"`）。字幕是独立轨，画面上不一定有这些字——要核对那一刻的画面，再 `frame` / `crop`。多字幕轨的片子默认读第一条文本轨，返回会写明“只读了第 N 条轨（共 M 条）”；要换轨就加 `track:序号`（0 开始，详见下一节）。
+### Local checkout
 
-### 多字幕轨选择（v0.6.0）
-
-`track` 是**字幕轨的序号**（0 开始，按容器里字幕流的顺序数，不是全局 stream index）。不传就取第一条**文本**字幕轨；传了但越界报 `BAD_TRACK`，并把可选轨列出来。图形字幕（PGS/DVD/DVB）会报 `NOT_TEXT`，不会假装“没有字幕”。
-
-```
-rewind_probe({handle, mode:"subtitle"})                          // 概况里列轨：共几条、第几条是文本
-rewind_probe({handle, mode:"subtitle", q:"导出失败", track:1})    // 选第 2 条字幕轨（0 开始）
+```bash
+git clone https://github.com/RainSnowYY/dsh-rewinded.git
+dsh plugin --profile web add /absolute/path/to/dsh-rewinded
 ```
 
-同名字幕文件优先：只要视频旁边有 `.srt/.vtt/.ass/.ssa`，就读文件，`track` 对内嵌轨无效（返回会写一句）。字幕缓存按 `track` 分开存，切轨不会串结果。
+The path must be absolute and point at the directory that contains `package.json`.
 
-### 字幕 + 转写一起搜（v0.6.0）
+### Tarball
 
-`mode:"text"` 用同一个 `q` 同时查字幕轨和 whisper 全片转写，命中逐条标 `[字幕]` 或 `[转写]`，并分别给出两边命中数。转写要先用 `rewind_listen({handle})` 跑过；没跑就只查字幕，并明确说“声音里的内容还搜不到”。
-
-```
-rewind_probe({handle, mode:"text", q:"E-4031"})                 // 字幕命中
-rewind_probe({handle, mode:"text", q:"天气", from:0, to:30})     // 同一窗口里查字幕 + 转写
+```bash
+npm pack
+dsh plugin --profile web add ./dsh-rewinded-0.8.0.tgz
 ```
 
-字幕是“原文”，转写是“听出来的”，同一句话两边措辞可能不同；`[转写]` 的谐音误差要自己核对。两边都没有就返回 0 条，不报错。
+Replace `web` with your profile name if it differs. Compatibility declared in this package: DSH `0.2.2-rc.1`.
 
-### OCR：可选后端，不装也能用（v0.6.0）
+## Usage
 
-`mode:"ocr"` 读某一秒某个 `region` 里的画面文字（硬字幕、录屏 UI、错误码）。它**不是默认依赖**：本机装了 `tesseract` 才可用，没装就报 `OCR_MISSING` 并告诉你装什么；不会静默降级成“没读到字”。
+The plugin adds tools only; it does not add a DSH tab. Ask the model to inspect a file, or call the tools directly.
 
-```
-rewind_probe({handle, mode:"ocr", at:5, region:{x:0.58,y:0.12,w:0.34,h:0.5}, scale:2})
-rewind_probe({handle, mode:"ocr", at:5, lang:"chi_sim+eng"})     // 不填 region 就是整幅
-```
+Typical flow:
 
-- 找后端：`REWIND_TESSERACT` → PATH 的 `tesseract`；默认语言 `chi_sim+eng`，缺语言包会自动降级到已装的 `chi_sim` / `eng`；显式 `lang` 缺包报 `OCR_LANG_MISSING`。
-- 截图仍然会存一份，返回路径；识别不准时用 `read_image` 对照原图，别把 OCR 文本当画面真值。
-- 本机（开发机）**没装 tesseract**，实际识别效果未验证；已验的是“没后端时明确报错”和纯函数/语言选择。开源用户装上后才能验真识别。
+1. First look: `rewind_watch({ source: "/absolute/path/to/video.mp4" })`, then `read_image` on the returned sheet.
+2. Or index: `rewind_open({ source: "/absolute/path/to/video.mp4" })` and poll `rewind_open({ handle })` until `state` is `ready`.
+3. Read text: `rewind_probe({ handle, mode: "crop", at: 5, region: { x: 0.58, y: 0.12, w: 0.34, h: 0.5 } })`. Regions are fractions of the frame (0–1), not pixels.
+4. Find a line: `rewind_probe({ handle, mode: "subtitle", q: "E-4031" })` if a sidecar `.srt` / `.vtt` / `.ass` / `.ssa` or an embedded text track exists. Burned-in captions are not subtitle tracks; use `scan` then `crop`, or `ocr` if Tesseract is installed.
+5. Hear a span: `rewind_listen({ handle, from: 38, to: 52 })`, or `rewind_listen({ handle })` to transcribe the whole file in the background.
 
-### 索引 JSON v1（v0.6.0）
+Other useful calls:
 
-`mode:"index"` 把当前索引写成一份可交换的 `index.json`（在插件数据目录的 `<handle>/index.json`），给别的工具 / CLI 读。它是**快照**，不替代 `meta.json`，也不参与运行时缓存。
-
-```json
-{
-  "schema": "dsh-rewind.index",
-  "version": 1,
-  "generatedAt": "2026-11-15T12:00:00.000Z",
-  "generator": "dsh-rewinded/0.6.0",
-  "source": { "handle": "f5237f13", "fingerprint": "…64 位…", "fingerprintScope": "size+head1MB+tail1MB", "path": "…", "size": 1818477, "mtimeMs": 1794566335544 },
-  "video": { "duration": 60.02, "width": 1920, "height": 1080, "fps": 30 },
-  "index": { "sampledFps": 1, "frames": 60, "quick": true },
-  "analysis": { "type": "static", "median": 0, "probedSec": null, "sampled": false, "cuts": 0 },
-  "shots": { "status": "ready", "fps": 10, "cuts": [] },
-  "subtitles": { "status": "ready", "source": "sidecar", "file": "验收样片.srt", "track": null, "encoding": "utf-8", "tracks": null, "cues": [{ "start": 5, "end": 7, "text": "导出失败 权限不足 E-4031" }] },
-  "events": [{ "id": "E1", "start": 9, "end": 9, "t": 9, "kind": "change", "z": 178.25, "refined": false, "region": { "x": 0.583, "y": 0.125, "w": 0.333, "h": 0.5 } }]
-}
+```text
+rewind_watch({ source, from, to, budget })
+rewind_watch({ source, at, region: { x, y, w, h }, ocr: true })
+rewind_open({ source, quick: true })
+rewind_probe({ handle, mode: "scan", from: 0, to: 10 })
+rewind_probe({ handle, mode: "text", q: "export failed" })
+rewind_chapters({ handle })
+rewind_listen({ handle, action: "find", q: "start|begin" })
+rewind_note({ handle, at: 5, obs: "toast: export failed E-4031", conf: 0.8 })
+rewind_forget({ handle, confirm: true })
 ```
 
-字段约定：时间统一秒；`region` 是 0~1，整幅/换镜头为 `null`；`shots.status` 是 `ready / not_generated`；`subtitles.status` 是 `ready / none / unavailable / not_checked`。v1 删掉了 `eventKinds/count/scanMs/refinedCount/notes/digest/cache/score/where`；旧索引不迁移、不猜，`rewind_open` 版本不一致会自动重扫，只读端看到旧版本报 stale，不重建。
+Search uses literal, case-insensitive matching. Spaces mean every term must appear in the same cue; `|` means any alternative.
 
----
+### Data and privacy
 
-## 章节表：什么时候值得花这几分钟（v0.1.4）
+Indexes, caches, notes, and transcripts live under `~/.dsh/dsh-rewind/` (override with `REWIND_HOME`). Screenshot caches expire after 7 days; notes stay until `rewind_forget`.
 
-长视频（比赛回放、录屏、剪过的片子）最大的问题不是"看不清"，是**不知道从哪儿看**。1fps 的变化候选在这种片子上基本失效——切镜头密的时候，每两步就跨一次换镜头，真正的"出事"会淹在换镜头的噪声里。
+The first real transcription downloads a Whisper model (default `base`, about 74 MB) from `https://huggingface.co` into the local Hugging Face cache. Later runs use that cache. Set `HF_ENDPOINT` to use another host; third-party mirrors are not integrity-checked by this plugin. Aside from that download, the plugin does not use the network. The local Range server that feeds the hidden browser binds to `127.0.0.1` and requires a one-time token.
 
-章节表就是给这种片子出一张**全片镜头清单**：哪里切了、每个镜头多长。做法是全片 **10fps** 扫一遍（不是抽一段猜），把每帧的整幅变化记下来，找"一帧之内换了一整幅画面"的地方。
+### Limits
 
-| 项 | 说明 |
-|-|-|
-| 谁触发 | **只有模型显式调用 `rewind_chapters` 才跑，`rewind_open` 不会顺手跑**：这是几十分钟的机器时间，不是免费的 |
-| 多久 | 本机实测 **14~27 ms/帧**（320×180 分格、一块 6 秒）：60 秒片子 16 秒；8.5 分钟片子大约 1.5~2.5 分钟 |
-| 后台 | 一次只扫一块 6 秒视频，扫完让出主线程；这段时间里 `probe` 排队等当前这一块（最多几秒），**不会把画面读错** |
-| 进度 / 停 | 再调一次 `rewind_chapters({handle})` 看进度；`action:"cancel"` 停。停下来的进度留在盘上 |
-| 断了续 | DSH 重启、取消、失败都**不丢**：下次从断的地方接着扫 |
-| 上限 | 9000 帧（10fps 下 15 分钟）。更长的片子直接拒绝，并建议 `fps:5` 或者先切短 |
+- `rewind_open`: 30 minutes, 1800 scan frames, one index job at a time. Probe windows are at most 120 seconds.
+- `rewind_chapters`: 9000 frames (15 minutes at 10 fps). Hard cuts only; fades and dissolves are not detected.
+- `rewind_watch`: up to 3 hours; longer files need `from`/`to`. Default budget is 12 cells (4–24).
+- Images over 1.5 MB are scaled down when possible.
+- Full-frame 1 fps scanning misses small text changes (around 14 px). Use `scan` on a short window, then `crop`.
+- Transcription is local Whisper, not caption-grade. Homophones, music, and overlapping speech reduce accuracy.
 
-**它只认硬切。** 淡入淡出、溶解、滑动转场认不出来；闪一帧的闪光（拍照闪光、闪电）会被专门挡掉——宁可漏，不报假切点。
+Errors return a stable code such as `FFMPEG_MISSING`, `WHISPER_MISSING`, `OCR_MISSING`, `NO_SUBTITLE`, or `DURATION_TOO_LONG`. Missing optional tools are reported; they are not installed automatically.
 
-### 总览图（v0.1.5 加）
+## Development
 
-扫完会顺手拼一张**镜头总览**：一格一个镜头，格子左上角标 `#镜头号`，取的是这个镜头中段的画面。
-
-- 镜头 ≤64 个：一格一个；超过 64 个：**均匀抽 64 个**（首尾都在，不是只画前半段）。
-- 想只看某一截：`rewind_chapters({handle, action:"sheet", from:300, to:420, grid:"4x4"})`。
-- 它和 `mosaic` 的分工：总览图回答"这片子都拍了啥"，`mosaic` 回答"这 3 秒里发生了什么"。
-
-**章节表不是剧情目录**：它只回答"哪里切了"，每个镜头里是什么还得 `probe` 看。多机位/剪辑密的片子会列出很多镜头（比赛回放两三秒一个），那是片子的形状，不是出错。
-
----
-
-## 它做不到什么（写死在代码里，不是设置项）
-
-- **拼图读不出字。** 要读字必须 `crop`。工具描述里每次都这么写。
-- **字幕 ≠ 画面上的字。** `subtitle` 只查内嵌字幕轨 / 同名字幕文件；字直接压在画面上的（硬字幕、录屏里的 UI 文字）不在字幕轨里，还得 `scan` → `crop`；装了 tesseract 才可以试 `ocr`，而且 OCR 结果是“猜字”，关键内容要对照截图。
-- **OCR 是可选件。** 没装 tesseract 就用不了；装了也只保证“把图交给它”，识别准确率取决于语言包、字号、对比度和运动模糊，不保证 100%。开发机没装 tesseract，真实识别未验证。
-- **索引 JSON 是快照。** `mode:"index"` 写出的文件不会自动更新；源文件内容变了（指纹不一致）就作废，要重新 `open` 再导出。旧索引不迁移、不猜。
-- **听不是百分之百准。** `rewind_listen` 用本地 whisper base 模型：谐音会误听，引擎声/音乐/多人同时说话会变差或漏；只吃 AAC 音轨；全片转写分块处的一句话可能被截成两截。是"给模型一个大致能对上的耳语"，不是字幕级。要更准就换 small 模型（更慢）。
-- **小面积文字变化（14px 那种）抓不到。** 每次返回都自报这个盲区，不让模型以为看全了。
-- **整屏都在动时是"挑"，不是"全"。** 0.3.0 靠"这一格比自己平时"和"比周围突出"两路来找，比以前的 0 条强，但仍会漏：整屏每一块一起变、又都没超出自己平时的瞬间（比如一贯的满屏闪光）可能漏。返回里会写清这次是"局部 / 突显 / 整片"。
-- **章节表只认硬切**：渐变转场、淡入淡出、溶解都不算；0 个切点不等于没换过画面。
-- 只支持这台机器自带播放器能解的格式：**mp4/h264、webm/vp8/vp9** 有实测；mov 大概率行但没实测；mkv/avi 直接拒绝并告诉你换什么。
-- **带旋转的视频直接拒绝**：crop 的坐标会和你肉眼看到的位置差一截，首版不赌。
-- 上限：**30 分钟 / 1800 帧（索引）/ 9000 帧（章节表）/ 单图 1.5MB / 同时只跑一个索引**。
-- 只在 DSH 宿主支持读图的模型下有用。模型看不了图，这个插件就没有眼睛。
-
----
-
-## 为什么它要偷偷开一个浏览器
-
-解码有两路：
-
-- **铺开 / 拼图 / 章节表**（要连续抽几百上千帧、算像素差分）：本机**没有 ffmpeg**、Node 里也**没有 `<video>`**，所以放在一个**看不见的 Edge 页面**里（Playwright）：本地起一个只读的 Range 服务把视频喂给播放器，页面负责 seek、把帧压成分格分数、把要看的画面画成 PNG。**帧不搬家** —— 几千帧只在页面里算成几十个数字，Node 只收最终那几张图。
-- **`frame` / `crop`**（读字那一步，只要抽一帧）：**优先走 ffmpeg**（精确到帧、不用开浏览器），没 ffmpeg 才回退浏览器。
-
-这个 Range 服务带**一次性 token 闸门**（2026-11-19 安全批起）：数据只挂在 `/随机 token` 路径上，本机其他程序/网页不知道 token 就读不到（403）；服务关掉 token 即作废。
-
-这条路的证据：你 profile 里的抖音插件 `frame-grab.mjs` 就是这么抽帧的，本机已经在跑。
-
-数据落在 `~/.dsh/dsh-rewind/<handle>/`：
-- `cache/` 拼图和裁剪图，**7 天自动清**
-- `notes.jsonl` 观察记录，**不清**，除非 `rewind_forget`
-- `subtitles.json` 字幕索引（按需生成：同名文件或内嵌轨），文件/版本变了自动重取
-
-另有 `~/.dsh/dsh-rewind/watch/`（观察窗的放大图 / 分镜表 / 索引缓存，文件名 `<handle前8位>_` 开头）：7 天自动清；`rewind_forget` 会**连这份一起清**（安全批 D2 起才算真「不留痕迹」）。
-
----
-
-## 首次转写会下载什么（隐私口径）
-
-`rewind_listen` 第一次真转写时，会从 **Hugging Face 官方**（`https://huggingface.co`）下载 whisper 模型（默认 `base`，约 74 MB）到本地缓存（`~/.cache/huggingface` 或 `%USERPROFILE%\.cache\huggingface`），之后离线跑，不再下载。除此之外本插件**不联网**。网络受限的机器可以用环境变量 `HF_ENDPOINT` 指到别的源（例如镜像 `https://hf-mirror.com`）——第三方镜像没有完整性校验，风险自担。
-
-## 错误码怎么读（v0.8.0）
-
-回看报错都带一个英文码，照表看就行；没装的组件它只报缺，不会偷偷装。
-
-| 码 | 什么时候出现 | 怎么办 |
-|---|---|---|
-| `BAD_SOURCE` / `SOURCE_MOVED` | 视频路径不对，或打开后被移动/改名 | 把路径重新给对；移动过的片重新 `rewind_probe` |
-| `HANDLE_NOT_FOUND` / `HANDLE_NOT_LOADED` | 没打开过或索引已丢 | 先 `rewind_open` |
-| `DURATION_TOO_LONG` / `CHAPTERS_TOO_LONG` | 片长超过该工具的上限 | 换短片段，或走 `rewind_watch` 的分段 |
-| `RANGE_TOO_LARGE` / `BAD_RANGE` / `SEEK_FAILED` | 要的区间太大/写错，或解码器跳不过去 | 缩小 `from/to`；跳不过换成 `REWIND_DECODER=ffmpeg` 再试 |
-| `UNSUPPORTED_FORMAT` / `ROTATED_VIDEO` | 不是能读的视频；带旋转元数据 | 旋转片是**警告不拒绝**，坐标可能和肉眼差一截 |
-| `NO_FFMPEG` / `FFMPEG_MISSING` / `FFPROBE_MISSING` / `BROWSER_MISSING` | 两种解码路径都缺件 | 装 ffmpeg，或确保能开 Edge；只有 ffmpeg 没 ffprobe 时抽帧照常、元数据精度低 |
-| `INDEXING` / `BUSY` | 扫描/分镜任务还在跑 | 等它完，或先 `rewind_watch` 看进度 |
-| `NO_AUDIO` / `AUDIO_UNSUPPORTED` | 片里没有音轨/音轨读不了 | 转写这步跳过，画面功能不受影响 |
-| `WHISPER_MISSING` / `ASR_FAILED` / `WHISPER_TIMEOUT` / `WHISPER_OUTPUT_TOO_LARGE` | 转写后端没装或出错 | 装 Python＋faster-whisper；没装就只做字幕搜索 |
-| `TRANSCRIPT_MISSING` | 还没有转写稿 | 先 `rewind_listen` |
-| `OCR_MISSING` / `OCR_FAILED` / `OCR_TIMEOUT` / `OCR_LANG_MISSING` | tesseract 没装/读不出来/超时/缺语言包 | 装 tesseract 和对应语言包；不装只用画面能力 |
-| `NO_SUBTITLE` / `NO_TEXT_SUBTITLE` / `BAD_TRACK` / `SUBTITLE_TOO_BIG` / `SUBTITLE_FAILED` | 没字幕、字幕不是文字轨、轨号错、字幕过大、解析失败 | 换 `track`；没字幕可以 `rewind_listen` 转写后再搜 |
-| `BAD_QUERY` | 搜索词是空的 | 给一个词 |
-| `FFMPEG_FAILED` / `FFPROBE_FAILED` / `FFMPEG_TIMEOUT` / `FFMPEG_TOO_BIG` | 媒体探测/抽帧失败、超时、输出过大 | 文件可能损坏或超大；换片段重试 |
-| `CHAPTERS_MISSING` / `CHAPTERS_EMPTY` / `CHAPTERS_FAILED` | 没有章节数据/切不出章节/切章失败 | 章节是启发式，不是每片都有 |
-| `UNKNOWN_ACTION` / `UNKNOWN_MODE` | 参数写错 | 看工具说明里的枚举值 |
-
----
-
-## 怎么装
-
-和「痕迹」并排装，互不打扰（一个管文件，一个管视频）。两种方式选一种，装完都要**托盘退出 DSH 再开**（Ctrl+R 不管用）。
-
-**方式一 · 源码目录**（clone 了仓库的人）：
-
-```
-DSH → 插件页 → 添加插件 → 粘这一行（换成你机器上的实际路径）：
-file:C:\path\to\dsh-rewinded
-→ 安装 → 启用 → 托盘退出再开
+```bash
+npm test
 ```
 
-`file:` 后面必须是**绝对路径**，指向含 `package.json` 的那个目录。
+Some scripts need a video path or optional backends and skip or exit when those are missing. See `package.json` for the default test list.
 
-**方式二 · tgz 包**（直接拿发布包的人）：
+## Changelog
 
-```
-DSH → 插件页 → 添加插件 → 粘 tgz 的绝对路径：
-C:\path\to\dsh-rewinded-0.5.0.tgz
-→ 安装 → 启用 → 托盘退出再开
-```
+See [CHANGELOG.md](CHANGELOG.md).
 
-> 0.5.0 是当前最后一个已打出的包；0.6.0 只在源码里，尚未打包。以后打出 `dsh-rewinded-0.6.0.tgz` 时把上面的文件名换掉即可。
+## License
 
-**装完不会多出标签页**：它不加界面，只给模型七个工具（含实验的 `rewind_watch`）。本版在 DSH `0.2.2-rc.1` 上加载通过（0.2.2 已实机跑过；0.3.0 由小D在 DSH 里点过；0.3.1~0.5.0 重启后点一次即可；0.6.0 源码已同步 profile，但还没在界面里点过），其余版本未测。
-
----
-
-## 想自己验一遍
-
-- 分镜（实验）：`node --test test/storyboard.test.mjs`——前半是纯函数，后半用 lavfi 现场合成一条视频真跑 ffmpeg；没有 ffmpeg 自动跳过。
-
-```
-node test/run-bench.mjs        # 加载 + crop 读字 + 拼图，约 10 秒
-node test/cell-peaks.test.mjs  # 三路判定（局部 / 突显 / 区域合成 / 去重 / 锚点）的纯数学
-node test/cache-version.mjs    # 旧版本索引会不会自动重扫（0.3.1 评审 P2-1，约 6 秒）
-node test/fine-scan.mjs        # 细扫真链路：8 秒 toast、空窗不硬凑、默认 10 秒窗（约 10 秒）
-node test/subtitles.test.mjs   # 字幕解析/搜索的纯函数：SRT/VTT、按词、时间窗、同名文件
-node test/subtitle-probe.mjs   # 字幕真链路：同名 srt/ass、内嵌 mov_text、双轨选轨、text/index、没字幕（约 35 秒）
-node test/index-json.test.mjs  # 索引 JSON v1 纯函数：字段裁剪 / region / shots / subtitles
-node test/ocr.test.mjs         # OCR 纯函数：文本清洗 / 语言降级 / 没 tesseract 的降级
-node test/chapters.test.mjs    # 章节表的纯数学（切点/闪光/镜头表），不碰浏览器
-node test/ffmpeg-probe.mjs "视频绝对路径"  # ffmpeg 后端（frame/crop 抽帧）；不给参数会报错退出，没有 ffmpeg 才跳过
-node test/transcript.test.mjs  # 转写的纯数学（分块/与镜头融合/预估/按词匹配），秒回
-node test/forget-path.test.mjs  # 删除工具：路径穿越 handle 必须被拒绝，真实 handle 仍能删自己的目录
-node test/http-moved-source.test.mjs  # Range 服务：源文件被移动后返回 404，不得让 DSH 进程崩溃
-node test/listen.test.mjs "带语音的视频"  # 耳朵·听一段真链路，缺 ffmpeg/faster-whisper 就跳过
-node test/listen-full.test.mjs          # 耳朵·全片转写真链路（含断点续听/缓存/无音轨/按词找）
-node test/chapters-e2e.mjs "视频绝对路径"   # 真视频跑一遍章节表（几分钟）
-```
-
-`run-bench` 会自动找 `核验\数据\bench-1080p.mp4`（从插件目录往上逐层找，文件夹被整理/改名也不怕）；想换片子就设 `REWIND_BENCH=<视频绝对路径>`。它会打印：
-- 注册了几个工具
-- 事件表（应该认出 3 个：8 秒的红 toast、35 秒的弹窗、56 秒的加载圈）
-- 一张 660×170 的 crop，读出 `E-4031`
-- 一张 3×3 拼图
-
-图会留在临时目录 `rewind-test-out`，方便直接打开看。
-
-`chapters-e2e` 默认写**真的**数据目录（扫出来的表会留在那个视频的 meta 里）；加 `REWIND_TEST_HOME=1` 就用临时目录重来一遍。
-
----
-
-## 给下一个改代码的人：几个已经踩过的坑
-
-| 坑 | 现象 | 现在的做法 |
-|-|-|-|
-| `file://` 页面加载本地视频 | 直接失败 | 起一个只读 Range 服务，只监听 127.0.0.1 |
-| 跨源 canvas 变脏 | `getImageData` 报 SecurityError，或视频直接 Format error | 服务必须带 `access-control-allow-origin: *`，页面里 `crossOrigin='anonymous'` |
-| 整片静止时 MAD≈0 | z 分数爆到几千，满屏假事件 | sigma 有下限：`max(MAD×1.4826, 最大值×0.4%, 0.02)` |
-| 弹窗在差分上只冒两次尖 | 一次出现报一个事件、一次消失再报一个 | 3 秒内的跳变并成一段（`mergeClose`） |
-| 浏览器闲置 | 一个 Edge 进程一直挂着 | 5 分钟空闲自己关；页面崩了下次调用自动重开 |
-| 句柄跨进程 | DSH 重启后 handle 失效 | handle 是内容指纹，meta.json 落盘，重启能认回来 |
-| 升级后旧缓存冒充新结果 | 打开老片子还是旧格式，看着像没升级 | `meta.json` 记 `version`；版本不一致自动重扫并明说（0.3.1） |
-| 区域框错地方 | 事件报 A 格，框却画在 B 格 | `regionOf` 收锚点下标：局部路传"z 最大的格"，突显路传"值最大的格"（0.3.1） |
+[MIT](LICENSE)
